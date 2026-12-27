@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AKUN</string>
+    <string name="rec_tile_label">AKUN 录屏</string>
+    <string name="rec_tile_idle">AKUN 录屏</string>
+    <string name="rec_tile_active">停止录屏</string>
+    <string name="rec_tile_idle_sub">点按后 3 秒倒计时</string>
+    <string name="rec_tile_active_sub">录制中</string>
+    <string name="shortcut_start_short">开始录屏</string>
+    <string name="shortcut_start_long">开始录屏（3 秒倒计时）</string>
+    <string name="shortcut_stop_short">停止录屏</string>
+    <string name="shortcut_stop_long">停止正在进行的录屏</string>
+</resources>

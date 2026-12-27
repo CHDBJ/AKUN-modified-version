@@ -1,0 +1,27 @@
+# Build artifacts
+obj/
+libs/
+build/
+gen/
+dex/
+classes/
+*.o
+*.d
+*.so
+*.apk
+*.aab
+*.dex
+
+# Signing keys (never commit private keystores)
+*.keystore
+*.jks
+
+# Prebuilt native executable
+root/app/src/main/assets/imgui-test.sh
+
+# OS / IDE
+.DS_Store
+.idea/
+.gradle/
+local.properties
+*.iml

@@ -1,0 +1,23 @@
+[
+  {
+    "directory": "\/data\/项目开发\/一些模板\/imgui-test-c(最终)-1.2\/jni\/src",
+    "file": "\/data\/项目开发\/一些模板\/imgui-test-c(最终)-1.2\/jni\/src\/main.cpp",
+    "arguments": [
+      "clang++",
+      "-Wall",
+      "-std=c++17",
+      "--target=aarch64-linux-android21",
+      "--sysroot=\/data\/user\/0\/com.termux.akode\/files\/clang-21-android-aarch64\/sysroot",
+      "-resource-dir=\/data\/user\/0\/com.termux.akode\/files\/clang-21-android-aarch64\/lib\/clang\/21",
+      "-isystem",
+      "\/data\/user\/0\/com.termux.akode\/files\/clang-21-android-aarch64\/include\/c++\/v1",
+      "-isystem",
+      "\/data\/user\/0\/com.termux.akode\/files\/clang-21-android-aarch64\/sysroot\/usr\/include",
+      "-Wno-unknown-pragmas",
+      "-ferror-limit=50",
+      "-I\/data\/项目开发\/一些模板\/imgui-test-c(最终)-1.2\/jni\/src",
+      "-c",
+      "\/data\/项目开发\/一些模板\/imgui-test-c(最终)-1.2\/jni\/src\/main.cpp"
+    ]
+  }
+]

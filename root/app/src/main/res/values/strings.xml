@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">模板悬浮窗(需Root)</string>
+    <string name="start">开启原模板悬浮窗</string>
+    <string name="close">关闭原模板悬浮窗</string>
+    <string name="started">已启动原模板悬浮窗</string>
+    <string name="closed">已关闭原模板悬浮窗</string>
+    <string name="copy_failed">二进制复制失败</string>
+    <string name="no_root">需要 Root 权限，请在授权弹窗中允许</string>
+    <string name="not_running">未在运行 / 需要 Root</string>
+    <string name="custom_title">自定义壁纸与头像</string>
+    <string name="custom_wallpaper">选择自定义壁纸</string>
+    <string name="custom_avatar">选择自定义头像</string>
+    <string name="custom_reset">恢复默认壁纸/头像</string>
+    <string name="custom_wallpaper_done">壁纸已保存</string>
+    <string name="custom_avatar_done">头像已保存</string>
+    <string name="custom_reset_done">已恢复默认壁纸/头像</string>
+    <string name="custom_failed">图片处理失败</string>
+    <string name="rec_settings">录屏设置</string>
+    <string name="rec_tile_label">AKUN 录屏</string>
+    <string name="rec_tile_idle">AKUN 录屏</string>
+    <string name="rec_tile_active">停止录屏</string>
+    <string name="rec_tile_idle_sub">点按后 3 秒倒计时</string>
+    <string name="rec_tile_active_sub">录制中</string>
+    <string name="shortcut_start_short">开始录屏</string>
+    <string name="shortcut_start_long">开始录屏（3 秒倒计时）</string>
+    <string name="shortcut_stop_short">停止录屏</string>
+    <string name="shortcut_stop_long">停止正在进行的录屏</string>
+</resources>
