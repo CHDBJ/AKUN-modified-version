@@ -47,7 +47,11 @@ import android.view.View;
 import android.view.WindowManager;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -113,6 +117,13 @@ public class FloatService extends Service implements SensorEventListener {
     private File recFile;
     private Uri recUri;
     private ParcelFileDescriptor recPfd;
+    private InternalAudioCapture internalAudio;
+    private File internalAudioFile;
+    private String internalFinalName;
+    private long internalAudioStartMs;
+    private long internalVideoStartMs;
+    private long recVideoStartMs;
+    private volatile boolean recSaving;
     private final Runnable recDurationStop = new Runnable() {
         @Override public void run() {
             if (isRecording) stopRecording();
@@ -252,7 +263,8 @@ public class FloatService extends Service implements SensorEventListener {
             int types = 0;
             if (withMediaProjectionType) {
                 types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-                if (RecSettings.mic(this) && RecSettings.hasMicPermission(this)) {
+                if (!RecSettings.AUDIO_OFF.equals(RecSettings.audioMode(this))
+                        && RecSettings.hasMicPermission(this)) {
                     types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 }
             }
@@ -545,17 +557,27 @@ public class FloatService extends Service implements SensorEventListener {
     }
 
     private void startRecording() {
-        if (isRecording) return;
+        if (isRecording || recSaving) return;
         if (!hasProjection || mediaProjection == null) {
             NativeBridge.nativePushNotice("请用磁贴或长按图标开始录屏");
             return;
         }
+        String audioMode = RecSettings.audioMode(this);
+        if (RecSettings.AUDIO_INTERNAL.equals(audioMode)
+                && Build.VERSION.SDK_INT >= 29) {
+            startInternalAudioRecording();
+            return;
+        }
+        startNormalRecording(audioMode);
+    }
+
+    private void startNormalRecording(String audioMode) {
         int rw = screenW & ~1;
         int rh = screenH & ~1;
         int bitrate = RecSettings.bitrateMbps(this) * 1000000;
         int[] target = RecSettings.videoSize(this, screenW, screenH);
         int fps = RecSettings.fps(this);
-        boolean wantMic = RecSettings.mic(this);
+        boolean wantMic = RecSettings.AUDIO_MIC.equals(audioMode);
         boolean micOk = wantMic && RecSettings.hasMicPermission(this);
         int[][] candidates = {
                 {target[0], target[1], fps, bitrate},
@@ -571,7 +593,7 @@ public class FloatService extends Service implements SensorEventListener {
                 int h = candidates[i][1];
                 int f = candidates[i][2];
                 int br = candidates[i][3];
-                if (tryStartRecording(w, h, f, br, useMic)) {
+                if (tryStartRecording(w, h, f, br, useMic, false, null)) {
                     isRecording = true;
                     recStartMs = System.currentTimeMillis();
                     NativeBridge.nativeSetRecState(true, 0.0f);
@@ -596,7 +618,72 @@ public class FloatService extends Service implements SensorEventListener {
         NativeBridge.nativePushNotice("录屏启动失败");
     }
 
-    private boolean tryStartRecording(int w, int h, int fps, int bitrate, boolean useMic) {
+    private void startInternalAudioRecording() {
+        if (!RecSettings.hasMicPermission(this)) {
+            NativeBridge.nativePushNotice("需要录音权限，本次仅录画面");
+            startNormalRecording(RecSettings.AUDIO_OFF);
+            return;
+        }
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String finalName = "AKUN_" + ts + ".mp4";
+        File audioFile = new File(getCacheDir(), "akun_rec_audio_" + ts + ".m4a");
+        InternalAudioCapture capture = new InternalAudioCapture(this);
+        if (!capture.start(mediaProjection, audioFile)) {
+            NativeBridge.nativePushNotice("系统内声音启动失败，本次仅录画面");
+            startNormalRecording(RecSettings.AUDIO_OFF);
+            return;
+        }
+        long audioStartMs = capture.getStartTimeMs();
+        int rw = screenW & ~1;
+        int rh = screenH & ~1;
+        int bitrate = RecSettings.bitrateMbps(this) * 1000000;
+        int[] target = RecSettings.videoSize(this, screenW, screenH);
+        int fps = RecSettings.fps(this);
+        int[][] candidates = {
+                {target[0], target[1], fps, bitrate},
+                {target[0], target[1], 30, bitrate},
+                {rw, rh, 30, bitrate},
+                {rw, rh, 30, 8000000}
+        };
+        boolean started = false;
+        for (int i = 0; i < candidates.length; i++) {
+            int w = candidates[i][0];
+            int h = candidates[i][1];
+            int f = candidates[i][2];
+            int br = candidates[i][3];
+            if (tryStartRecording(w, h, f, br, false, true, finalName)) {
+                started = true;
+                break;
+            }
+        }
+        if (!started) {
+            File stopped = capture.stop();
+            if (stopped != null) {
+                //noinspection ResultOfMethodCallIgnored
+                stopped.delete();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            audioFile.delete();
+            NativeBridge.nativePushNotice("录屏启动失败");
+            return;
+        }
+        internalAudio = capture;
+        internalAudioFile = audioFile;
+        internalFinalName = finalName;
+        internalAudioStartMs = audioStartMs;
+        internalVideoStartMs = recVideoStartMs;
+        isRecording = true;
+        recStartMs = System.currentTimeMillis();
+        NativeBridge.nativeSetRecState(true, 0.0f);
+        NativeBridge.nativePushNotice("开始录屏（含系统内声音）...");
+        RecordingControl.scheduleTileUpdate(this, 200L);
+        mainHandler.removeCallbacks(recDurationStop);
+        int dmin = RecSettings.durationMin(this);
+        if (dmin > 0) mainHandler.postDelayed(recDurationStop, dmin * 60000L);
+    }
+
+    private boolean tryStartRecording(int w, int h, int fps, int bitrate, boolean useMic,
+                                      boolean tempOutput, String tempFinalName) {
         MediaRecorder mr = null;
         VirtualDisplay vd = null;
         Uri uri = null;
@@ -604,14 +691,19 @@ public class FloatService extends Service implements SensorEventListener {
         File file = null;
         try {
             String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            String fileName = "AKUN_" + ts + ".mp4";
+            String fileName = tempFinalName != null
+                    ? tempFinalName : "AKUN_" + ts + ".mp4";
             mr = new MediaRecorder();
             mr.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             if (useMic) {
                 mr.setAudioSource(MediaRecorder.AudioSource.MIC);
             }
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (tempOutput) {
+                File dir = getCacheDir();
+                file = new File(dir, "akun_rec_video_" + ts + ".mp4");
+                mr.setOutputFile(file.getAbsolutePath());
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Video.Media.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
@@ -646,16 +738,19 @@ public class FloatService extends Service implements SensorEventListener {
                     "AKUN_REC", w, h, screenDpi,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     mr.getSurface(), null, null);
+            long videoStartMs = System.currentTimeMillis();
             mr.start();
             mediaRecorder = mr;
             recVirtualDisplay = vd;
             recUri = uri;
             recPfd = pfd;
             recFile = file;
+            recVideoStartMs = videoStartMs;
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "tryStartRecording " + w + "x" + h + "@" + fps
-                    + " bitrate=" + bitrate + " mic=" + useMic + " failed", t);
+                    + " bitrate=" + bitrate + " mic=" + useMic
+                    + " temp=" + tempOutput + " failed", t);
             if (vd != null) {
                 try { vd.release(); } catch (Throwable ignored) {}
             }
@@ -680,36 +775,186 @@ public class FloatService extends Service implements SensorEventListener {
             try { recVirtualDisplay.release(); } catch (Throwable ignored) {}
             recVirtualDisplay = null;
         }
-        if (mediaRecorder != null) {
-            boolean wasRec = isRecording;
-            isRecording = false;
-            boolean stopped = false;
-            try { mediaRecorder.stop(); stopped = true; } catch (Throwable ignored) {}
-            try { mediaRecorder.reset(); } catch (Throwable ignored) {}
-            try { mediaRecorder.release(); } catch (Throwable ignored) {}
-            mediaRecorder = null;
-            if (recPfd != null) {
-                try { recPfd.close(); } catch (Throwable ignored) {}
-                recPfd = null;
+        boolean wasRecording = isRecording;
+        boolean wasInternal = internalAudio != null;
+        MediaRecorder mr = mediaRecorder;
+        mediaRecorder = null;
+        boolean stopped = false;
+        if (mr != null) {
+            try { mr.stop(); stopped = true; } catch (Throwable ignored) {}
+            try { mr.reset(); } catch (Throwable ignored) {}
+            try { mr.release(); } catch (Throwable ignored) {}
+        }
+
+        File videoFile = recFile;
+        Uri oldUri = recUri;
+        ParcelFileDescriptor oldPfd = recPfd;
+        File audioFile = internalAudioFile;
+        String finalName = internalFinalName;
+        InternalAudioCapture capture = internalAudio;
+        internalAudio = null;
+        long audioStartMs = internalAudioStartMs;
+        long videoStartMs = internalVideoStartMs;
+
+        if (capture != null) {
+            File finalizedAudio = capture.stop();
+            if (finalizedAudio != null) audioFile = finalizedAudio;
+        }
+        if (oldPfd != null) {
+            try { oldPfd.close(); } catch (Throwable ignored) {}
+        }
+
+        recPfd = null;
+        recUri = null;
+        recFile = null;
+        internalAudioFile = null;
+        internalFinalName = null;
+        internalAudioStartMs = 0L;
+        internalVideoStartMs = 0L;
+        isRecording = false;
+        NativeBridge.nativeSetRecState(false, 0.0f);
+
+        if (wasInternal) {
+            if (videoFile != null) {
+                recSaving = true;
+                NativeBridge.nativePushNotice("正在保存系统内声音...");
+                RecordingControl.scheduleTileUpdate(this, 200L);
+                final File fVideo = videoFile;
+                final File fAudio = audioFile;
+                final String fName = finalName != null
+                        ? finalName : "AKUN_" + System.currentTimeMillis() + ".mp4";
+                final long fAudioStart = audioStartMs;
+                final long fVideoStart = videoStartMs;
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        finalizeInternalRecording(fVideo, fAudio, fName,
+                                fVideoStart, fAudioStart);
+                    }
+                }, "AKUN_mux").start();
+            } else {
+                if (audioFile != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    audioFile.delete();
+                }
+                NativeBridge.nativePushNotice("录屏保存失败");
             }
-            if (recUri != null) {
+        } else if (mr != null) {
+            if (oldUri != null) {
                 try {
-                    if (stopped || wasRec) {
+                    if (stopped || wasRecording) {
                         ContentValues values = new ContentValues();
                         values.put(MediaStore.Video.Media.IS_PENDING, 0);
-                        getContentResolver().update(recUri, values, null, null);
+                        getContentResolver().update(oldUri, values, null, null);
                     } else {
-                        getContentResolver().delete(recUri, null, null);
+                        getContentResolver().delete(oldUri, null, null);
                     }
                 } catch (Throwable ignored) {}
-                recUri = null;
             }
-            NativeBridge.nativeSetRecState(false, 0.0f);
-            if (wasRec) {
+            if (wasRecording) {
                 NativeBridge.nativePushNotice("已存: Movies/ScreenRec");
                 RecordingControl.scheduleTileUpdate(this, 200L);
             }
         }
+    }
+
+    private boolean exportInternalToMediaStore(File source, String displayName) {
+        Uri uri = null;
+        InputStream in = null;
+        OutputStream out = null;
+        try {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Video.Media.DISPLAY_NAME, displayName);
+            values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.put(MediaStore.Video.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MOVIES + "/ScreenRec");
+            }
+            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+            uri = getContentResolver().insert(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) return false;
+            in = new FileInputStream(source);
+            out = getContentResolver().openOutputStream(uri);
+            if (out == null) throw new IOException("openOutputStream failed");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Video.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "exportInternalToMediaStore failed", t);
+            if (uri != null) {
+                try { getContentResolver().delete(uri, null, null); } catch (Throwable ignored) {}
+            }
+            return false;
+        } finally {
+            closedQuietly(in);
+            closedQuietly(out);
+        }
+    }
+
+    private static void closedQuietly(Closeable c) {
+        if (c != null) {
+            try { c.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void finalizeInternalRecording(final File video, final File audio,
+                                           final String finalName,
+                                           final long videoStartMs,
+                                           final long audioStartMs) {
+        File muxed = new File(getCacheDir(),
+                "akun_rec_muxed_" + System.currentTimeMillis() + ".mp4");
+        boolean usedAudio = false;
+        boolean hadAudio = audio != null && audio.exists() && audio.length() > 0;
+        boolean exported = false;
+        try {
+            if (video != null && video.exists() && video.length() > 0) {
+                if (hadAudio && Mp4AudioMuxer.mux(video, audio, muxed,
+                        videoStartMs, audioStartMs)) {
+                    usedAudio = true;
+                    exported = exportInternalToMediaStore(muxed, finalName);
+                } else {
+                    // Mux failed (or there was no audio): preserve the video.
+                    exported = exportInternalToMediaStore(video, finalName);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "finalize internal failed", t);
+        } finally {
+            if (video != null) {
+                //noinspection ResultOfMethodCallIgnored
+                video.delete();
+            }
+            if (audio != null) {
+                //noinspection ResultOfMethodCallIgnored
+                audio.delete();
+            }
+            //noinspection ResultOfMethodCallIgnored
+            muxed.delete();
+            recSaving = false;
+        }
+        final String notice;
+        if (exported) {
+            if (usedAudio) notice = "已存: Movies/ScreenRec（含系统内声音）";
+            else if (hadAudio) notice = "已存: Movies/ScreenRec（声音合并失败，仅视频）";
+            else notice = "已存: Movies/ScreenRec（无声）";
+        } else {
+            notice = "录屏保存失败";
+        }
+        mainHandler.post(new Runnable() {
+            @Override public void run() {
+                NativeBridge.nativePushNotice(notice);
+                RecordingControl.scheduleTileUpdate(FloatService.this, 200L);
+            }
+        });
     }
 
     private void startRenderThread() {

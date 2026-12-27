@@ -12,6 +12,10 @@
 
 `*/jni/src/ytbl/` 下附有上游的 `LICENSE` 与 `NOTICE` 原文。
 
+## 音频录制与合并参考
+
+Root / 免 Root 的系统内声音、麦克风录音和音视频合并实现参考了 AOSP SystemUI 录屏、Zrec、CaptureCap、FluxRecorder、Vex、Kapture 等开源项目的公开实现思路；其中 OpenRecorder（GPL-3.0）仅作功能与设计对照，未复制其代码。逐项链接、许可证和参考范围见 [AUDIO_REFERENCES.md](AUDIO_REFERENCES.md)。
+
 字体（`字体_glass.h`）、头像（`avatar.h`）、背景图（`menu_bg_data.h`、`bg_*.jpg`）等素材来自原工程，仅供学习交流。
 
 本项目自有代码（除上述第三方部分外）以 MIT 协议开源，见 [LICENSE](LICENSE)。

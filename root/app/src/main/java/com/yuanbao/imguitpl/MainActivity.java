@@ -1,8 +1,11 @@
 package com.yuanbao.imguitpl;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.Toast;
@@ -12,6 +15,7 @@ import android.widget.Toast;
  * 覆盖安装后由 UpdateReceiver 自动把运行中的悬浮窗换成新版，这里无需任何额外操作。
  */
 public class MainActivity extends Activity {
+    private static final int REQ_READ_MEDIA = 6202;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -29,6 +33,18 @@ public class MainActivity extends Activity {
         findViewById(R.id.btnRecSettings).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, RecordingSettingsActivity.class));
+            }
+        });
+        findViewById(R.id.btnOpenRecordings).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (Build.VERSION.SDK_INT >= 23
+                        && checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{
+                            Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_READ_MEDIA);
+                } else {
+                    RecordingFiles.openLatest(MainActivity.this);
+                }
             }
         });
         findViewById(R.id.btnPickWallpaper).setOnClickListener(new View.OnClickListener() {
@@ -56,12 +72,22 @@ public class MainActivity extends Activity {
         handleRecordShortcut(intent);
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_READ_MEDIA) {
+            // Even when denied, openLatest falls back to the folder / picker.
+            RecordingFiles.openLatest(this);
+        }
+    }
+
     private boolean handleRecordShortcut(Intent intent) {
         if (intent == null) return false;
         String action = intent.getAction();
         if (RecordPrepActivity.ACTION_START.equals(action) || RecordPrepActivity.ACTION_STOP.equals(action)) {
             Intent prep = new Intent(this, RecordPrepActivity.class);
             prep.setAction(action);
+            prep.putExtra(RecordPrepActivity.EXTRA_TOKEN, RecSettings.recordToken(this));
             startActivity(prep);
             finish();
             return true;

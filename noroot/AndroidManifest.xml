@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.yuanbao.imguitpl.noroot"
-    android:versionCode="30"
-    android:versionName="4.8-noroot-imgui-scrollfix">
+    android:versionCode="32"
+    android:versionName="4.10-noroot-imgui-scrollfix">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
 

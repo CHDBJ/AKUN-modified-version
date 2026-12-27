@@ -47,8 +47,9 @@ Root 原生进程
    - 分段文件名和最终 `/sdcard/Movies/ScreenRec/AKUN_*.mp4`
    外部 Java 层就不用改。
 5. **API 兼容**：当前合并代码使用 API 21 即可用的
-   `AMediaExtractor` / `AMediaMuxer` / `AMediaFormat`；声音未接入，
-   所以合并只处理视频轨。带 `FLAG_SECURE` 的窗口仍会黑屏。
+   `AMediaExtractor` / `AMediaMuxer` / `AMediaFormat`；视频合并只处理视频轨，
+   声音由 Java 侧的 `RootAudioService` 采集后与合并后的视频再混流。
+   带 `FLAG_SECURE` 的窗口仍会黑屏。
 
 ## 兼容回退
 
@@ -59,7 +60,8 @@ Root 原生进程
 ## 已知限制
 
 - 分段切换时会有很短的抓屏空档（不是逐帧无缝）。
-- Root 底层模式暂不支持麦克风和系统内声音（系统 `screenrecord` 没有通用音源参数）。
+- Root 声音来源支持关闭、麦克风、系统内声音（仅 Android 10+）；麦克风与系统内声音不能同时选择。
+  系统内声音每次开始录制会额外请求一次 MediaProjection 授权；麦克风只请求录音权限。
 - Root 的“锁屏时停止录制”由 `RootRecordGuardService` 监听锁屏广播实现；
   仅在打开该开关并启动悬浮窗/录制时生效。
 - 帧率是否可调取决于本机 `screenrecord` 是否支持 `--max-fps`；

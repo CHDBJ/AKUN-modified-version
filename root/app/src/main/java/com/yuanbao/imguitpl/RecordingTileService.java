@@ -62,6 +62,7 @@ public class RecordingTileService extends TileService {
     private void startPrep() {
         Intent i = new Intent(this, RecordPrepActivity.class);
         i.setAction(RecordPrepActivity.ACTION_START);
+        i.putExtra(RecordPrepActivity.EXTRA_TOKEN, RecSettings.recordToken(this));
         try {
             startActivityAndCollapse(i);
         } catch (Throwable t) {

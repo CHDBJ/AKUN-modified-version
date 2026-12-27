@@ -1,10 +1,15 @@
 package com.yuanbao.imguitpl;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,7 +26,10 @@ import android.widget.Toast;
 public class RecordPrepActivity extends Activity {
     public static final String ACTION_START = "com.yuanbao.imguitpl.action.RECORD_PREP_START";
     public static final String ACTION_STOP = "com.yuanbao.imguitpl.action.RECORD_PREP_STOP";
+    public static final String EXTRA_TOKEN = "token";
     private static final int COUNTDOWN_SECONDS = 3;
+    private static final int REQ_MIC = 6101;
+    private static final int REQ_PROJECTION = 6102;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView countdownText;
@@ -29,6 +37,7 @@ public class RecordPrepActivity extends Activity {
     private TextView startNowButton;
     private int remaining = COUNTDOWN_SECONDS;
     private boolean started = false;
+    private String pendingMode = RecSettings.AUDIO_OFF;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -46,6 +55,12 @@ public class RecordPrepActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         String action = getIntent() != null ? getIntent().getAction() : null;
+        String token = getIntent() != null ? getIntent().getStringExtra(EXTRA_TOKEN) : null;
+        if ((ACTION_START.equals(action) || ACTION_STOP.equals(action))
+                && !RecSettings.validRecordToken(this, token)) {
+            finish();
+            return;
+        }
         if (ACTION_STOP.equals(action)) {
             boolean was = RecordingControl.isRecording(this);
             RecordingControl.stop(this);
@@ -109,7 +124,14 @@ public class RecordPrepActivity extends Activity {
         card.addView(countdownText, countLp);
 
         TextView hint = new TextView(this);
-        hint.setText("倒计时结束自动开始\n可先切换到需要录制的界面");
+        String audioMode = RecSettings.audioMode(this);
+        if (RecSettings.AUDIO_INTERNAL.equals(audioMode)) {
+            hint.setText("倒计时结束会请求系统录屏授权\n用于录制系统内声音");
+        } else if (RecSettings.AUDIO_MIC.equals(audioMode)) {
+            hint.setText("倒计时结束开始录制\n麦克风需要录音权限");
+        } else {
+            hint.setText("倒计时结束自动开始\n可先切换到需要录制的界面");
+        }
         hint.setTextColor(Color.parseColor("#8F98AA"));
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         hint.setGravity(Gravity.CENTER);
@@ -171,9 +193,77 @@ public class RecordPrepActivity extends Activity {
         if (cancelButton != null) cancelButton.setEnabled(false);
         if (startNowButton != null) {
             startNowButton.setEnabled(false);
-            startNowButton.setText("正在启动…");
+            startNowButton.setText("请授权…");
         }
-        if (countdownText != null) countdownText.setText("正在启动录屏…");
+        if (countdownText != null) countdownText.setText("正在准备录屏…");
+        String mode = RecSettings.audioMode(this);
+        pendingMode = mode;
+        if (!RecSettings.AUDIO_OFF.equals(mode) && !hasMicPermission()) {
+            if (Build.VERSION.SDK_INT >= 23) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                return;
+            }
+        }
+        if (RecSettings.AUDIO_INTERNAL.equals(mode)) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                requestProjection();
+            } else {
+                Toast.makeText(this, "Android 10 以下不支持系统内声音", Toast.LENGTH_SHORT).show();
+                finish();
+            }
+            return;
+        }
+        if (RecSettings.AUDIO_OFF.equals(mode)) {
+            startVideoOnly();
+        } else {
+            startAudioRecording(mode, 0, null);
+        }
+    }
+
+    private boolean hasMicPermission() {
+        return Build.VERSION.SDK_INT < 23
+                || checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestProjection() {
+        try {
+            MediaProjectionManager mpm = (MediaProjectionManager)
+                    getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                Toast.makeText(this, "无法获取录屏服务", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开录屏授权", Toast.LENGTH_SHORT).show();
+            finish();
+        }
+    }
+
+    private void startAudioRecording(String mode, int resultCode, Intent data) {
+        try {
+            Intent svc = new Intent(this, RootAudioService.class);
+            svc.setAction(RootAudioService.ACTION_START);
+            svc.putExtra(RootAudioService.EXTRA_MODE, mode);
+            if (RecSettings.AUDIO_INTERNAL.equals(mode)) {
+                svc.putExtra(RootAudioService.EXTRA_RESULT_CODE, resultCode);
+                svc.putExtra(RootAudioService.EXTRA_RESULT_DATA, data);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+            Toast.makeText(this, "准备录屏…", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "声音录制服务启动失败，请重试", Toast.LENGTH_SHORT).show();
+        }
+        finish();
+    }
+
+    private void startVideoOnly() {
         final Context app = getApplicationContext();
         new Thread(new Runnable() {
             @Override public void run() {
@@ -194,6 +284,36 @@ public class RecordPrepActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_MIC) return;
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            Toast.makeText(this, "未授予录音权限", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        if (RecSettings.AUDIO_INTERNAL.equals(pendingMode)) {
+            requestProjection();
+        } else {
+            startAudioRecording(pendingMode, 0, null);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PROJECTION) return;
+        if (resultCode == RESULT_OK && data != null) {
+            startAudioRecording(RecSettings.AUDIO_INTERNAL, resultCode, data);
+        } else {
+            Toast.makeText(this, "未授权录屏", Toast.LENGTH_SHORT).show();
+            finish();
+        }
     }
 
     private int dp(int v) {

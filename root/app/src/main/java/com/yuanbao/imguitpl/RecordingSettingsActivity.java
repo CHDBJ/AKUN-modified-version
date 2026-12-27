@@ -23,7 +23,7 @@ import android.widget.Toast;
 /** Simple settings page for the AKUN screen recorder. */
 public class RecordingSettingsActivity extends Activity {
     private static final int REQ_MIC = 6101;
-    private static final boolean SHOW_MIC = false;
+    private static final boolean SHOW_MIC = true;
 
     private TextView resValue;
     private TextView bitrateValue;
@@ -31,6 +31,7 @@ public class RecordingSettingsActivity extends Activity {
     private TextView durationValue;
     private TextView lockValue;
     private TextView micValue;
+    private String pendingAudioMode = RecSettings.AUDIO_OFF;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -83,7 +84,7 @@ public class RecordingSettingsActivity extends Activity {
             @Override public void onClick(View v) { pickFps(); }
         });
         if (SHOW_MIC) {
-            micValue = addRow(params, "声音来源", "可选麦克风；系统内声音暂未启用", new View.OnClickListener() {
+            micValue = addRow(params, "声音来源", "可选麦克风或系统内声音；系统内声音会请求授权", new View.OnClickListener() {
                 @Override public void onClick(View v) { pickMic(); }
             });
         }
@@ -98,7 +99,7 @@ public class RecordingSettingsActivity extends Activity {
         });
 
         TextView note = new TextView(this);
-        note.setText("Root 底层模式使用本机 screenrecord 分段抓屏并无损合并，支持超过 3 分钟；帧率是否可调取决于系统 screenrecord，麦克风暂不支持，系统内声音未启用。");
+        note.setText("Root 底层模式使用本机 screenrecord 分段抓屏并无损合并，支持超过 3 分钟；帧率是否可调取决于系统 screenrecord。麦克风需要录音权限；系统内声音仅 Android 10+，每次录制开始时会额外请求一次系统录屏授权用于采集声音。");
         note.setTextColor(Color.parseColor("#6F7A8C"));
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         note.setLineSpacing(dp(3), 1.0f);
@@ -181,7 +182,12 @@ public class RecordingSettingsActivity extends Activity {
         int di = indexOf(RecSettings.DURATIONS, RecSettings.durationMin(this));
         if (durationValue != null) durationValue.setText(RecSettings.DURATION_LABELS[Math.max(0, di)]);
         if (lockValue != null) lockValue.setText(RecSettings.stopOnLock(this) ? "开启" : "关闭");
-        if (micValue != null) micValue.setText(RecSettings.mic(this) ? "麦克风" : "关闭");
+        if (micValue != null) {
+            String mode = RecSettings.audioMode(this);
+            if (RecSettings.AUDIO_MIC.equals(mode)) micValue.setText("麦克风");
+            else if (RecSettings.AUDIO_INTERNAL.equals(mode)) micValue.setText("系统内声音");
+            else micValue.setText("关闭");
+        }
     }
 
     private void afterChange() {
@@ -240,15 +246,29 @@ public class RecordingSettingsActivity extends Activity {
     }
 
     private void pickMic() {
-        showChoices("声音来源", new String[]{"关闭", "麦克风"},
-                RecSettings.mic(this) ? 1 : 0, new OnChoice() {
+        final boolean internal = RecSettings.internalSupported();
+        final String[] labels = internal
+                ? new String[]{"关闭", "麦克风", "系统内声音"}
+                : new String[]{"关闭", "麦克风"};
+        final String[] modes = internal
+                ? new String[]{RecSettings.AUDIO_OFF, RecSettings.AUDIO_MIC, RecSettings.AUDIO_INTERNAL}
+                : new String[]{RecSettings.AUDIO_OFF, RecSettings.AUDIO_MIC};
+        String current = RecSettings.audioMode(this);
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].equals(current)) { checked = i; break; }
+        }
+        showChoices("声音来源", labels, checked, new OnChoice() {
                     @Override public void onChoice(int i) {
-                        if (i == 1 && !RecSettings.hasMicPermission(RecordingSettingsActivity.this)) {
+                        String wanted = modes[i];
+                        if (!RecSettings.AUDIO_OFF.equals(wanted)
+                                && !RecSettings.hasMicPermission(RecordingSettingsActivity.this)) {
+                            pendingAudioMode = wanted;
                             if (Build.VERSION.SDK_INT >= 23) {
                                 requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
                             }
                         } else {
-                            RecSettings.setMic(RecordingSettingsActivity.this, i == 1);
+                            RecSettings.setAudioMode(RecordingSettingsActivity.this, wanted);
                         }
                     }
                 });
@@ -259,7 +279,8 @@ public class RecordingSettingsActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_MIC) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            RecSettings.setMic(this, granted);
+            RecSettings.setAudioMode(this, granted ? pendingAudioMode : RecSettings.AUDIO_OFF);
+            pendingAudioMode = RecSettings.AUDIO_OFF;
             if (!granted) Toast.makeText(this, "未授予录音权限", Toast.LENGTH_SHORT).show();
             afterChange();
         }

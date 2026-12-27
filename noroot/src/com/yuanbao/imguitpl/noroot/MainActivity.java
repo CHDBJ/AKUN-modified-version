@@ -67,6 +67,15 @@ public class MainActivity extends Activity {
             }
         }));
 
+        View spRecFiles = new View(this);
+        card.addView(spRecFiles, new LinearLayout.LayoutParams(1, dp(10)));
+
+        card.addView(makeButton("打开录制文件", "#1D2430", "#F5F7FA", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                RecordingFiles.openLatest(MainActivity.this);
+            }
+        }));
+
         View sp2b = new View(this);
         card.addView(sp2b, new LinearLayout.LayoutParams(1, dp(10)));
 

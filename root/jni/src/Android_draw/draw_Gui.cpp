@@ -54,6 +54,7 @@ extern "C" {
 #include "imgui_internal.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <ctime>
 #include <csignal>
@@ -412,6 +413,9 @@ static std::string s_RootRecTmpDir;
 static std::string s_RootRecFinalPath;
 static std::string s_RootRecCurSegPath;
 static std::vector<std::string> s_RootRecSegments;
+static std::vector<double> s_RootRecSegStart;
+static double s_RootRecCurSegStart = 0.0;
+static int    s_RootRecAudioMode = 0;
 static std::atomic<bool> s_RootRecHelpProbed{false};
 static bool s_RootRecSupportsMaxFps = false;
 static std::atomic<int> s_RootRecFinalizeResult{0};
@@ -422,8 +426,10 @@ static void AppendRootCurrentSegment() {
     struct stat st;
     if (stat(s_RootRecCurSegPath.c_str(), &st) == 0 && st.st_size > 0) {
         s_RootRecSegments.push_back(s_RootRecCurSegPath);
+        s_RootRecSegStart.push_back(s_RootRecCurSegStart);
     }
     s_RootRecCurSegPath.clear();
+    s_RootRecCurSegStart = 0.0;
 }
 
 static void ReadRootRecConfig() {
@@ -432,6 +438,7 @@ static void ReadRootRecConfig() {
     s_RootRecHeight = 0;
     s_RootRecFps = 0;
     s_RootRecDurationSec = 0;
+    s_RootRecAudioMode = 0;
     const std::string path = GetCustomFilesDir() + "/root_rec_cfg";
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
@@ -445,6 +452,7 @@ static void ReadRootRecConfig() {
         else if (std::strcmp(key, "height") == 0) s_RootRecHeight = val;
         else if (std::strcmp(key, "fps") == 0) s_RootRecFps = val;
         else if (std::strcmp(key, "duration_sec") == 0) s_RootRecDurationSec = val;
+        else if (std::strcmp(key, "audio") == 0) s_RootRecAudioMode = val;
     }
     std::fclose(f);
     s_RootRecBitrate = std::clamp(s_RootRecBitrate, 100000, 200000000);
@@ -458,6 +466,7 @@ static void ReadRootRecConfig() {
     if (s_RootRecFps < 1 || s_RootRecFps > 240) s_RootRecFps = 0;
     if (s_RootRecDurationSec < 0) s_RootRecDurationSec = 0;
     if (s_RootRecDurationSec > 86400) s_RootRecDurationSec = 86400;
+    s_RootRecAudioMode = std::clamp(s_RootRecAudioMode, 0, 2);
 }
 
 static void ProbeRootScreenRecordHelp() {
@@ -470,6 +479,101 @@ static void ProbeRootScreenRecordHelp() {
     while (std::fgets(line, sizeof(line), p)) help += line;
     pclose(p);
     if (help.find("--max-fps") != std::string::npos) s_RootRecSupportsMaxFps = true;
+}
+
+static long long RootNowMs() {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static void RemoveRootAudioHandoff() {
+    if (s_RootRecAudioMode == 0) return;
+    const std::string& dir = GetCustomFilesDir();
+    if (dir.empty()) return;
+    std::remove((dir + "/rec_result").c_str());
+    std::remove((dir + "/rec_start_ms").c_str());
+    std::remove((dir + "/rec_notice").c_str());
+}
+
+static void WriteRootStartFile() {
+    if (s_RootRecAudioMode == 0) return;
+    const std::string& dir = GetCustomFilesDir();
+    if (dir.empty()) return;
+    const std::string path = dir + "/rec_start_ms";
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) return;
+    std::fprintf(f, "%lld\n", RootNowMs());
+    std::fclose(f);
+    chmod(path.c_str(), 0644);
+}
+
+static void WriteRootResult(bool ok, const std::string& video,
+                            const std::string& name) {
+    const std::string& dir = GetCustomFilesDir();
+    if (dir.empty()) return;
+    const std::string tmp = dir + "/rec_result.tmp";
+    const std::string path = dir + "/rec_result";
+    FILE* f = std::fopen(tmp.c_str(), "w");
+    if (!f) return;
+    std::fprintf(f, "ok=%d\nvideo=%s\nname=%s\n", ok ? 1 : 0,
+                 video.c_str(), name.c_str());
+    std::fclose(f);
+    chmod(tmp.c_str(), 0644);
+    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+        std::remove(tmp.c_str());
+    }
+}
+
+static void ScanRootMedia(const std::string& path) {
+    const std::string cmd = "/system/bin/am broadcast -a "
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://"
+            + path + "' >/dev/null 2>&1";
+    std::thread([cmd]() {
+        (void)system(cmd.c_str());
+    }).detach();
+}
+
+static std::string ReadRootRecordToken() {
+    const std::string& dir = GetCustomFilesDir();
+    if (dir.empty()) return std::string();
+    const std::string path = dir + "/record_token";
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) return std::string();
+    char buf[128] = {0};
+    if (!std::fgets(buf, sizeof(buf), f)) {
+        std::fclose(f);
+        return std::string();
+    }
+    std::fclose(f);
+    std::string s(buf);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r'
+            || s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    if (s.size() < 16 || s.size() > 64) return std::string();
+    for (char ch : s) {
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+                || (ch >= 'A' && ch <= 'F'))) {
+            return std::string();
+        }
+    }
+    return s;
+}
+
+static void LaunchRootAudioRecordPrep() {
+    const std::string token = ReadRootRecordToken();
+    if (token.empty()) {
+        PushNotice("请先打开悬浮窗设置后再试", 2.4f);
+        return;
+    }
+    PushNotice("请在授权页面开始录屏", 2.0f);
+    const std::string cmd = "/system/bin/am start -n com.yuanbao.imguitpl/.RecordPrepActivity "
+            "-a com.yuanbao.imguitpl.action.RECORD_PREP_START --es token "
+            + token + " >/dev/null 2>&1";
+    std::thread([cmd]() {
+        (void)system(cmd.c_str());
+    }).detach();
 }
 
 static bool CopyRootFile(const std::string& src, const std::string& dst) {
@@ -492,6 +596,8 @@ static bool CopyRootFile(const std::string& src, const std::string& dst) {
 }
 
 static bool MergeRootMp4Segments(const std::vector<std::string>& segs,
+                                 const std::vector<double>& segStarts,
+                                 bool preserveGaps,
                                  const std::string& outPath) {
     int outFd = open(outPath.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
     if (outFd < 0) return false;
@@ -501,8 +607,11 @@ static bool MergeRootMp4Segments(const std::vector<std::string>& segs,
     bool started = false;
     bool wroteAny = false;
     int64_t timeOffsetUs = 0;
+    const bool useWallStart = preserveGaps
+            && segStarts.size() == segs.size() && !segStarts.empty();
     std::vector<uint8_t> buf(8 * 1024 * 1024);
-    for (const std::string& seg : segs) {
+    for (size_t si = 0; si < segs.size(); ++si) {
+        const std::string& seg = segs[si];
         struct stat st;
         if (stat(seg.c_str(), &st) != 0 || st.st_size < 1024) continue;
         int segFd = open(seg.c_str(), O_RDONLY);
@@ -552,6 +661,12 @@ static bool MergeRootMp4Segments(const std::vector<std::string>& segs,
         int64_t prevPts = -1;
         int64_t lastAdj = 0;
         int64_t frameUs = 33333;
+        int64_t segBaseUs = timeOffsetUs;
+        if (useWallStart) {
+            double deltaSec = segStarts[si] - segStarts[0];
+            if (deltaSec < 0.0) deltaSec = 0.0;
+            segBaseUs = (int64_t)std::llround(deltaSec * 1000000.0);
+        }
         while (true) {
             ssize_t size = AMediaExtractor_readSampleData(ex, buf.data(), buf.size());
             if (size < 0) break;
@@ -563,7 +678,7 @@ static bool MergeRootMp4Segments(const std::vector<std::string>& segs,
             AMediaCodecBufferInfo info;
             info.offset = 0;
             info.size = (int32_t)size;
-            info.presentationTimeUs = adj + timeOffsetUs;
+            info.presentationTimeUs = adj + (useWallStart ? segBaseUs : timeOffsetUs);
             info.flags = flags & ~(uint32_t)AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
             AMediaMuxer_writeSampleData(muxer, muxTrack, buf.data(), &info);
             if (prevPts >= 0 && pts > prevPts) frameUs = pts - prevPts;
@@ -576,7 +691,7 @@ static bool MergeRootMp4Segments(const std::vector<std::string>& segs,
         close(segFd);
         if (firstPts >= 0) {
             frameUs = std::clamp<int64_t>(frameUs, 1000, 100000);
-            timeOffsetUs += lastAdj + frameUs;
+            if (!useWallStart) timeOffsetUs += lastAdj + frameUs;
         }
     }
     bool ok = false;
@@ -602,20 +717,28 @@ static void RemoveRootTmpDir(const std::string& dir) {
 }
 
 static bool RunRootFinalize(const std::vector<std::string>& segs,
+                            const std::vector<double>& segStarts,
+                            bool preserveGaps,
                             const std::string& finalPath,
                             const std::string& tmpDir) {
     bool ok = false;
     if (segs.size() == 1) ok = CopyRootFile(segs[0], finalPath);
-    else if (segs.size() > 1) ok = MergeRootMp4Segments(segs, finalPath);
+    else if (segs.size() > 1) {
+        ok = MergeRootMp4Segments(segs, segStarts, preserveGaps, finalPath);
+    }
     if (ok) RemoveRootTmpDir(tmpDir);
     return ok;
 }
 
 static void FinalizeRootRecording(bool sync) {
     std::vector<std::string> segs = s_RootRecSegments;
+    std::vector<double> segStarts = s_RootRecSegStart;
     const std::string finalPath = s_RootRecFinalPath;
     const std::string tmpDir = s_RootRecTmpDir;
+    const std::string fileName = s_RecFile;
+    const bool audioMode = s_RootRecAudioMode != 0;
     s_RootRecSegments.clear();
+    s_RootRecSegStart.clear();
     s_RootRecCurSegPath.clear();
     s_RootRecTmpDir.clear();
     s_RootRecFinalPath.clear();
@@ -624,16 +747,22 @@ static void FinalizeRootRecording(bool sync) {
     s_RecStopping = false;
     if (segs.empty()) {
         RemoveRootTmpDir(tmpDir);
+        if (audioMode) WriteRootResult(false, "", fileName);
         PushNotice("录屏未保存");
         return;
     }
     if (sync) {
-        const bool ok = RunRootFinalize(segs, finalPath, tmpDir);
-        PushNotice(ok ? "已存: Movies/ScreenRec" : "录屏保存失败");
+        const bool ok = RunRootFinalize(segs, segStarts, audioMode, finalPath, tmpDir);
+        if (audioMode) WriteRootResult(ok, ok ? finalPath : "", fileName);
+        else if (ok) ScanRootMedia(finalPath);
+        if (ok) PushNotice(audioMode ? "正在合成声音..." : "已存: Movies/ScreenRec");
+        else PushNotice("录屏保存失败");
     } else {
-        std::thread([segs, finalPath, tmpDir]() {
-            const bool ok = RunRootFinalize(segs, finalPath, tmpDir);
-            s_RootRecFinalizeResult.store(ok ? 1 : 2);
+        std::thread([segs, segStarts, finalPath, tmpDir, fileName, audioMode]() {
+            const bool ok = RunRootFinalize(segs, segStarts, audioMode, finalPath, tmpDir);
+            if (audioMode) WriteRootResult(ok, ok ? finalPath : "", fileName);
+            else if (ok) ScanRootMedia(finalPath);
+            s_RootRecFinalizeResult.store(ok ? (audioMode ? 3 : 1) : 2);
         }).detach();
     }
 }
@@ -696,6 +825,10 @@ static bool BeginRootSegment() {
         s_RootRecCurSegPath = segPath;
         s_RootRecSegLimitSec = segLimit;
         s_RootRecChildStart = GetMonotonicSec();
+        s_RootRecCurSegStart = s_RootRecChildStart;
+        if (s_RootRecAudioMode != 0 && s_RootRecSegments.empty()) {
+            WriteRootStartFile();
+        }
         return true;
     }
     return false;
@@ -704,6 +837,7 @@ static bool BeginRootSegment() {
 static void StartRootScreenRecord() {
     if (s_RecActive || s_RecPid > 0) return;
     ReadRootRecConfig();
+    RemoveRootAudioHandoff();
     ProbeRootScreenRecordHelp();
     mkdir("/sdcard/Movies", 0777);
     mkdir("/sdcard/Movies/ScreenRec", 0777);
@@ -714,8 +848,19 @@ static void StartRootScreenRecord() {
                   "AKUN_%04d%02d%02d_%02d%02d%02d.mp4",
                   tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
                   tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
-    std::snprintf(s_RecPath, sizeof(s_RecPath),
-                  "/sdcard/Movies/ScreenRec/%s", s_RecFile);
+    if (s_RootRecAudioMode != 0) {
+        const std::string& dir = GetCustomFilesDir();
+        if (!dir.empty()) {
+            std::snprintf(s_RecPath, sizeof(s_RecPath),
+                          "%s/root_rec_video_%s", dir.c_str(), s_RecFile);
+        } else {
+            std::snprintf(s_RecPath, sizeof(s_RecPath),
+                          "/sdcard/Movies/ScreenRec/%s", s_RecFile);
+        }
+    } else {
+        std::snprintf(s_RecPath, sizeof(s_RecPath),
+                      "/sdcard/Movies/ScreenRec/%s", s_RecFile);
+    }
     char tmp[160];
     std::snprintf(tmp, sizeof(tmp), "/data/local/tmp/akun_rec_%ld_%d",
                   (long)(GetMonotonicSec() * 1000.0), (int)getpid());
@@ -726,7 +871,9 @@ static void StartRootScreenRecord() {
     s_RootRecTmpDir = tmp;
     s_RootRecFinalPath = s_RecPath;
     s_RootRecSegments.clear();
+    s_RootRecSegStart.clear();
     s_RootRecCurSegPath.clear();
+    s_RootRecCurSegStart = 0.0;
     s_RootRecSegIndex = 0;
     s_RecElapsed = 0.0f;
     s_RecStopping = false;
@@ -845,6 +992,7 @@ static void PollExternalRecCommand() {
         const int res = s_RootRecFinalizeResult.exchange(0);
         if (res == 1) PushNotice("已存: Movies/ScreenRec");
         else if (res == 2) PushNotice("录屏保存失败");
+        else if (res == 3) PushNotice("正在合成声音...");
     }
     const double now = GetMonotonicSec();
     if (now - s_ExternalRecPollAt >= 0.18) {
@@ -864,6 +1012,21 @@ static void PollExternalRecCommand() {
                 if (std::strcmp(cmd, "start") == 0) StartScreenRecord();
                 else if (std::strcmp(cmd, "stop") == 0) StopScreenRecord(false);
                 WriteExternalRecState(true);
+            }
+            const std::string noticePath = dir + "/rec_notice";
+            FILE* nf = std::fopen(noticePath.c_str(), "r");
+            if (nf) {
+                char nbuf[256] = {0};
+                if (std::fgets(nbuf, sizeof(nbuf), nf)) {
+                    size_t len = std::strlen(nbuf);
+                    while (len > 0 && (nbuf[len - 1] == '\n'
+                            || nbuf[len - 1] == '\r')) {
+                        nbuf[--len] = '\0';
+                    }
+                    if (nbuf[0]) PushNotice(nbuf, 2.4f);
+                }
+                std::fclose(nf);
+                std::remove(noticePath.c_str());
             }
         }
     }
@@ -2527,7 +2690,15 @@ void Layout_tick_UI(bool *main_thread_flag) {
                                       ImVec2(cx0, cy0), ImVec2(cx0 + cw, cy0 + Dp(38.0f) * sc),
                                       th, s_RecActive)) {
                         if (s_RecActive) StopScreenRecord(false);
-                        else StartScreenRecord();
+                        else {
+#ifndef NOROOT_BUILD
+                            ReadRootRecConfig();
+                            if (s_RootRecAudioMode != 0) LaunchRootAudioRecordPrep();
+                            else StartScreenRecord();
+#else
+                            StartScreenRecord();
+#endif
+                        }
                     }
                     cy0 += Dp(38.0f) * sc + rg;
                 }

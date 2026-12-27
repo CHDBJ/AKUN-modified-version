@@ -19,6 +19,7 @@ final class RecSettings {
     static final String K_BITRATE = "bitrate_mbps";
     static final String K_FPS = "fps";
     static final String K_MIC = "mic";
+    static final String K_AUDIO = "audio_source";
     static final String K_DURATION = "duration_min";
     static final String K_LOCK = "stop_on_lock";
 
@@ -32,6 +33,9 @@ final class RecSettings {
     static final int[] FPS_VALUES = {15, 24, 30, 48, 60, 90, 120, 144};
     static final int[] DURATIONS = {0, 1, 3, 5, 10, 30, 60};
     static final String[] DURATION_LABELS = {"不限", "1 分钟", "3 分钟", "5 分钟", "10 分钟", "30 分钟", "60 分钟"};
+    static final String AUDIO_OFF = "off";
+    static final String AUDIO_MIC = "mic";
+    static final String AUDIO_INTERNAL = "internal";
 
     private RecSettings() {}
 
@@ -63,12 +67,40 @@ final class RecSettings {
         prefs(c).edit().putInt(K_FPS, v).apply();
     }
 
+    static boolean internalSupported() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q;
+    }
+
+    /** off / mic / internal. Old installations only stored the K_MIC boolean. */
+    static String audioMode(Context c) {
+        SharedPreferences sp = prefs(c);
+        String mode = sp.getString(K_AUDIO, null);
+        if (mode == null) mode = sp.getBoolean(K_MIC, false) ? AUDIO_MIC : AUDIO_OFF;
+        if (AUDIO_INTERNAL.equals(mode) && !internalSupported()) mode = AUDIO_OFF;
+        if (!AUDIO_MIC.equals(mode) && !AUDIO_INTERNAL.equals(mode)) mode = AUDIO_OFF;
+        return mode;
+    }
+
+    static void setAudioMode(Context c, String mode) {
+        if (AUDIO_INTERNAL.equals(mode) && !internalSupported()) mode = AUDIO_OFF;
+        if (!AUDIO_MIC.equals(mode) && !AUDIO_INTERNAL.equals(mode)) mode = AUDIO_OFF;
+        prefs(c).edit().putString(K_AUDIO, mode)
+                .putBoolean(K_MIC, AUDIO_MIC.equals(mode)).apply();
+    }
+
+    static int audioModeInt(Context c) {
+        String mode = audioMode(c);
+        if (AUDIO_MIC.equals(mode)) return 1;
+        if (AUDIO_INTERNAL.equals(mode)) return 2;
+        return 0;
+    }
+
     static boolean mic(Context c) {
-        return prefs(c).getBoolean(K_MIC, false);
+        return AUDIO_MIC.equals(audioMode(c));
     }
 
     static void setMic(Context c, boolean v) {
-        prefs(c).edit().putBoolean(K_MIC, v).apply();
+        setAudioMode(c, v ? AUDIO_MIC : AUDIO_OFF);
     }
 
     static int durationMin(Context c) {
@@ -129,7 +161,8 @@ final class RecSettings {
                     + "width=" + sz[0] + "\n"
                     + "height=" + sz[1] + "\n"
                     + "fps=" + fps(c) + "\n"
-                    + "duration_sec=" + (durationMin(c) * 60) + "\n";
+                    + "duration_sec=" + (durationMin(c) * 60) + "\n"
+                    + "audio=" + audioModeInt(c) + "\n";
             File dir = c.getFilesDir();
             File tmp = new File(dir, "root_rec_cfg.tmp");
             File dst = new File(dir, "root_rec_cfg");
